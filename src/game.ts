@@ -171,7 +171,7 @@ export class Game {
     const labels: [string, string][] = [['indiaGate', 'India Gate'], ['rbDome', 'Rashtrapati Bhavan'], ['cpCenter', 'Connaught Place'], ['samratYantra', 'Jantar Mantar'], ['vijayChowk', 'Vijay Chowk'], ['banglaSahib', 'Bangla Sahib'], ['akshardham', 'Akshardham'], ['laxmiNagar', 'Laxmi Nagar'], ['ito', 'ITO'], ['yamunaSports', 'Yamuna Sports Complex'], ['madhuVihar', 'Madhu Vihar'], ['teenMurti', 'Teen Murti'], ['nehruPark', 'Nehru Park']];
     for (const c of this.courses) this.ui.postcards.set(c.id, () => this.mapCanvas.postcard(c, 760, 360, this.map.landmarks, labels));
 
-    this.traffic = new Traffic(this.map);
+    this.traffic = new Traffic(this.map, w.roads);
     this.traffic.onHonk = (x, z) => {
       const d = Math.hypot(x - this.player.x, z - this.player.z);
       if (d < 120) this.audio.horn(0.1 * (1 - d / 140), 0.25 + Math.random() * 0.3, 0.85 + Math.random() * 0.4);

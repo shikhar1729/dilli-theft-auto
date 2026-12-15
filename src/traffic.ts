@@ -1,19 +1,23 @@
 // Delhi traffic: autos, buses, hatchbacks and taxis keeping left (India drives on
 // the left), plus a few unbothered cows. Vehicles live near the player only.
 import * as THREE from 'three';
-import type { MapData } from './map';
-import { ROAD_TYPE } from './map';
+import type { MapData, RoadNetwork } from './map';
 import { terrainHeight } from './terrain';
-import { offsetPolyline } from './geom';
+import { buildLanes, laneDir, laneIndexAt, lanePoint, turnLane, Lane, LaneLink } from './lanes';
 import { buildTraffic, TrafficKind } from './vehicles/models';
 import type { Obstacle } from './physics';
 import { bakeVertexColored } from './geom';
 
-interface Lane { x: number[]; z: number[]; cum: number[]; len: number; next: number[]; speed: number }
 interface Vehicle {
-  lane: number; s: number; v: number; vmax: number; kind: TrafficKind; obj: THREE.Group;
+  /** The lane being driven, or the curve through a junction while `turning`. */
+  path: Lane; turning: boolean;
+  /** Where to go at the end of the path, chosen on joining it. */
+  link: LaneLink | undefined;
+  s: number; v: number; vmax: number; kind: TrafficKind; obj: THREE.Group;
   x: number; z: number; yaw: number; vx: number; vz: number; stop: number; honked: number; len: number;
   lastHit: number; touch: number;
+  /** Seconds spent blocked by other traffic; negative while pushing through. */
+  wait: number;
 }
 interface Cow { x: number; z: number; yaw: number; nudge: number }
 
@@ -38,52 +42,9 @@ export class Traffic {
 
   private cowMesh: THREE.InstancedMesh | null = null;
 
-  constructor(map: MapData) {
+  constructor(map: MapData, roads: RoadNetwork) {
     this.group.name = 'traffic';
-    // Build lanes.
-    for (const r of map.roads) {
-      if (r.t > ROAD_TYPE.minor || r.b) continue;
-      if (r.p.length < 4) continue;
-      const speed = r.t <= 2 ? 13 : r.t === 3 ? 11 : 8;
-      const pts = r.p;
-      const rev = (p: number[]) => { const o: number[] = []; for (let i = p.length - 2; i >= 0; i -= 2) o.push(p[i], p[i + 1]); return o; };
-      const add = (p: number[], off: number) => {
-        const q = off ? offsetPolyline(p, off) : p;
-        const x: number[] = [], z: number[] = [], cum: number[] = [0];
-        for (let i = 0; i < q.length; i += 2) { x.push(q[i]); z.push(q[i + 1]); }
-        for (let i = 1; i < x.length; i++) cum.push(cum[i - 1] + Math.hypot(x[i] - x[i - 1], z[i] - z[i - 1]));
-        if (cum[cum.length - 1] < 8) return;
-        this.lanes.push({ x, z, cum, len: cum[cum.length - 1], next: [], speed });
-      };
-      // Keep left: offset to the left of travel (negative = left).
-      if (r.o === 1) add(pts, r.w > 9 ? -r.w / 4 : 0);
-      else if (r.o === -1) add(rev(pts), r.w > 9 ? -r.w / 4 : 0);
-      else { add(pts, -r.w / 4); add(rev(pts), -r.w / 4); }
-    }
-    // Connect lane ends to lane starts.
-    const starts = new Map<string, number[]>();
-    const key = (x: number, z: number) => `${Math.round(x / 8)},${Math.round(z / 8)}`;
-    this.lanes.forEach((l, i) => {
-      const k = key(l.x[0], l.z[0]);
-      if (!starts.has(k)) starts.set(k, []);
-      starts.get(k)!.push(i);
-    });
-    this.lanes.forEach((l, i) => {
-      const ex = l.x[l.x.length - 1], ez = l.z[l.z.length - 1];
-      const cx = Math.round(ex / 8), cz = Math.round(ez / 8);
-      for (let a = -1; a <= 1; a++) for (let b = -1; b <= 1; b++) {
-        for (const j of starts.get(`${cx + a},${cz + b}`) || []) {
-          if (j === i) continue;
-          const o = this.lanes[j];
-          if (Math.hypot(o.x[0] - ex, o.z[0] - ez) > 9) continue;
-          // Skip immediate U-turns.
-          const d1x = l.x[l.x.length - 1] - l.x[l.x.length - 2], d1z = l.z[l.z.length - 1] - l.z[l.z.length - 2];
-          const d2x = o.x[1] - o.x[0], d2z = o.z[1] - o.z[0];
-          if ((d1x * d2x + d1z * d2z) / (Math.hypot(d1x, d1z) * Math.hypot(d2x, d2z) || 1) < -0.6) continue;
-          l.next.push(j);
-        }
-      }
-    });
+    this.lanes = buildLanes(map.roads, (road) => roads.deck.has(road));
     // Cows on verges, mostly in East Delhi and the older northern lanes (placed by the map build).
     for (let i = 0; i < map.cows.length; i += 3) this.cows.push({ x: map.cows[i], z: map.cows[i + 1], yaw: map.cows[i + 2], nudge: 0 });
     if (this.cows.length) {
@@ -128,10 +89,10 @@ export class Traffic {
 
   private spawn(fx: number, fz: number, rnd: () => number, avoid?: (x: number, z: number) => boolean) {
     for (let t = 0; t < 30; t++) {
-      const li = Math.floor(rnd() * this.lanes.length);
-      const l = this.lanes[li];
+      const l = this.lanes[Math.floor(rnd() * this.lanes.length)];
+      if (!l.next.length) continue;
       const s = rnd() * l.len;
-      const i = this.indexAt(l, s);
+      const i = laneIndexAt(l, s);
       const d = Math.hypot(l.x[i] - fx, l.z[i] - fz);
       if (d < 110 || d > this.radius) continue;
       if (avoid?.(l.x[i], l.z[i])) continue;
@@ -144,15 +105,28 @@ export class Traffic {
       const obj = this.take(K.kind, color);
       obj.userData.color = color;
       const vmax = l.speed * (K.kind === 'auto' ? 0.85 : K.kind === 'bus' ? 0.8 : 1) * (0.85 + rnd() * 0.3);
-      this.vehicles.push({ lane: li, s, v: vmax * 0.8, vmax, kind: K.kind, obj, x: l.x[i], z: l.z[i], yaw: 0, vx: 0, vz: 0, stop: 0, honked: 0, len: K.kind === 'bus' ? 11.5 : K.kind === 'auto' ? 2.8 : 4.3, lastHit: -1e9, touch: 0 });
+      this.vehicles.push({ path: l, turning: false, link: pickLink(l, rnd), s, v: vmax * 0.8, vmax, kind: K.kind, obj, x: l.x[i], z: l.z[i], yaw: 0, vx: 0, vz: 0, stop: 0, honked: 0, len: K.kind === 'bus' ? 11.5 : K.kind === 'auto' ? 2.8 : 4.3, lastHit: -1e9, touch: 0, wait: 0 });
       return;
     }
   }
 
-  private indexAt(l: Lane, s: number) {
-    let lo = 0, hi = l.cum.length - 1;
-    while (lo < hi - 1) { const m = (lo + hi) >> 1; if (l.cum[m] <= s) lo = m; else hi = m; }
-    return lo;
+  /** Moves a vehicle that has run off its path onto the next one. Returns false when there is none. */
+  private advance(v: Vehicle, rnd: () => number) {
+    // Short lanes can put several junctions within one step.
+    for (let n = 0; n < 4 && v.s >= v.path.exit; n++) {
+      if (!v.link) return false;
+      const to = this.lanes[v.link.lane];
+      if (v.turning) {
+        v.s = v.link.s + (v.s - v.path.len);
+        v.path = to;
+        v.link = pickLink(to, rnd);
+      } else {
+        v.path = turnLane(v.path, Math.min(v.s, v.path.len), to, v.link);
+        v.s = 0;
+      }
+      v.turning = !v.turning;
+    }
+    return true;
   }
 
   update(dt: number, focusX: number, focusZ: number, player: { x: number; z: number; vx: number; vz: number } | null, rnd = Math.random, avoid?: (x: number, z: number) => boolean) {
@@ -170,7 +144,6 @@ export class Traffic {
       // A vehicle pinned against the player for a while gives up and leaves (no deadlocks).
       v.touch = now - v.lastHit < 250 ? v.touch + dt : 0;
       if (v.touch > 1.8) { this.release(v); this.vehicles.splice(i, 1); continue; }
-      const l = this.lanes[v.lane];
       const fx = -Math.sin(v.yaw), fz = -Math.cos(v.yaw);
       // Look ahead for the player and other traffic.
       let gap = Infinity;
@@ -181,8 +154,23 @@ export class Traffic {
         if (ahead > 0 && side < 2.6) gap = Math.min(gap, ahead - len / 2 - v.len / 2);
       };
       if (player) check(player.x, player.z, 4.3);
-      for (const o of this.vehicles) if (o !== v && Math.abs(o.x - v.x) < 30 && Math.abs(o.z - v.z) < 30) check(o.x, o.z, o.len);
+      const playerGap = gap;
+      for (const o of this.vehicles) {
+        if (o === v || Math.abs(o.x - v.x) > 30 || Math.abs(o.z - v.z) > 30) continue;
+        const along = fx * -Math.sin(o.yaw) + fz * -Math.cos(o.yaw);
+        // Oncoming vehicles keep to their own lane, even on streets too narrow to tell.
+        if (along < -0.5) continue;
+        // After a stand-off at a junction, squeeze past cross traffic but never through the queue ahead.
+        if (v.wait < 0 && along < 0.7) continue;
+        check(o.x, o.z, o.len);
+      }
+      if (v.wait < 0) v.wait = Math.min(0, v.wait + dt);
+      else if (v.v < 0.3 && gap < 4 && gap < playerGap) { v.wait += dt; if (v.wait > 2 + v.vmax * 0.1) v.wait = -3; }
+      else v.wait = 0;
       let target = v.vmax;
+      // Slow down for the turn ahead, and stay slow through it.
+      if (v.turning) target = Math.min(target, v.path.speed);
+      else if (v.link) target = Math.min(target, Math.sqrt(v.link.v ** 2 + 6 * Math.max(0, v.path.exit - v.s)));
       if (gap < 18) target = Math.min(target, Math.max(0, (gap - 3) * 0.8));
       if (v.stop > 0) { v.stop -= dt; target = 0; }
       v.v += Math.max(-9 * dt, Math.min(3 * dt, target - v.v));
@@ -190,18 +178,9 @@ export class Traffic {
       v.honked -= dt;
       if (player && gap < 8 && v.honked <= 0 && Math.hypot(player.x - v.x, player.z - v.z) < 40) { v.honked = 3 + Math.random() * 4; this.onHonk(v.x, v.z); }
       v.s += v.v * dt;
-      if (v.s >= l.len) {
-        if (!l.next.length) { this.release(v); this.vehicles.splice(i, 1); continue; }
-        v.s -= l.len;
-        v.lane = l.next[Math.floor(rnd() * l.next.length)];
-      }
-      const L = this.lanes[v.lane];
-      const k = this.indexAt(L, v.s);
-      const k2 = Math.min(L.x.length - 1, k + 1);
-      const seg = L.cum[k2] - L.cum[k] || 1;
-      const t = Math.min(1, (v.s - L.cum[k]) / seg);
-      const nx = L.x[k] + (L.x[k2] - L.x[k]) * t, nz = L.z[k] + (L.z[k2] - L.z[k]) * t;
-      const dx = L.x[k2] - L.x[k], dz = L.z[k2] - L.z[k];
+      if (!this.advance(v, rnd)) { this.release(v); this.vehicles.splice(i, 1); continue; }
+      const [nx, nz] = lanePoint(v.path, v.s);
+      const [dx, dz] = laneDir(v.path, v.s);
       const yaw = Math.atan2(-dx, -dz);
       let dy = yaw - v.yaw;
       dy = Math.atan2(Math.sin(dy), Math.cos(dy));
@@ -240,6 +219,10 @@ export class Traffic {
 
   get count() { return this.vehicles.length; }
   positions() { return this.vehicles.map((v) => ({ x: v.x, z: v.z, kind: v.kind })); }
+}
+
+function pickLink(l: Lane, rnd: () => number): LaneLink | undefined {
+  return l.next[Math.floor(rnd() * l.next.length)];
 }
 
 function cowMesh() {
