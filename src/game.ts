@@ -3,6 +3,7 @@
 import * as THREE from 'three';
 import { loadMap, MapData } from './map';
 import { buildWorld, World } from './world/world';
+import { applySkyReflections } from './world/reflections';
 import { CarState, stepCar, FIXED_DT, PhysicsEnv, nearestRoadPose, CarInput, NO_INPUT } from './physics';
 import { Course, CourseProps, buildCourseProps, installRamps, RaceSession, ringInstances, Ring, formatTime } from './race';
 import { CameraRig } from './camera';
@@ -11,7 +12,7 @@ import { GameAudio } from './audio';
 import { UI, HUD } from './ui';
 import { MapCanvas } from './minimap';
 import { prefs, savePrefs, bestTime, recordTime } from './store';
-import { buildCar, animateRig, CAR_MODELS, VehicleRig } from './vehicles/models';
+import { buildCar, animateRig, findPaint, CAR_MODELS, VehicleRig } from './vehicles/models';
 import { buildDriver, DRIVERS } from './vehicles/drivers';
 import { Traffic } from './traffic';
 import { Autopilot } from './autopilot';
@@ -155,6 +156,7 @@ export class Game {
     let stepN = 0;
     this.world = await buildWorld(this.map, (label) => ui.loading(label, 0.42 + 0.12 * stepN++));
     const w = this.world;
+    applySkyReflections(this.renderer, w.scene, w.sky);
     this.env = { surfaces: w.surfaces, walls: w.walls, roads: w.roads, areas: w.areas, bounds: this.map.bounds };
     ui.loading('Marking the race routes', 0.9);
     await new Promise((r) => { requestAnimationFrame(r); setTimeout(r, 50); });
@@ -227,7 +229,7 @@ export class Game {
   buildPlayer() {
     if (this.rig) { this.world.scene.remove(this.rig.root); this.rig.dispose(); }
     const m = CAR_MODELS.find((x) => x.id === prefs.car) ?? CAR_MODELS[0];
-    const p = m.paints.find((x) => x.id === prefs.paint) ?? m.paints[0];
+    const p = findPaint(m, prefs.paint);
     this.rig = buildCar(m.id, p, prefs.decal);
     const d = DRIVERS.find((x) => x.id === prefs.driver) ?? DRIVERS[0];
     this.rig.driverSlot.add(buildDriver(d));

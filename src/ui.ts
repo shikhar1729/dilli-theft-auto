@@ -1,11 +1,12 @@
 // DOM user interface: loading, landing page, race flow (play → driver → car),
 // pause, results, how-to-play, race picker, leaderboard and the in-race HUD.
 import { DRIVERS } from './vehicles/drivers';
-import { CAR_MODELS, DECALS, CarModelId, DecalId } from './vehicles/models';
+import { CAR_MODELS, DECALS, findPaint, customPaintId, CarModelId, DecalId } from './vehicles/models';
 import { prefs, savePrefs, bestTime, resetBest, IS_TOUCH, Graphics } from './store';
 import { formatTime } from './race';
 import type { Course } from './race';
 import { Showroom } from './showroom';
+import { setLivery } from './vehicles/livery';
 
 const $ = <T extends HTMLElement = HTMLElement>(root: ParentNode, sel: string) => root.querySelector(sel) as T;
 function el(html: string): HTMLElement {
@@ -193,7 +194,7 @@ export class UI {
             <div class="opts">
               <div><div class="eyebrow">Car</div><div class="opt-row models">${CAR_MODELS.map((m) => `<button class="pill ${m.id === prefs.car ? 'on' : ''}" data-model="${m.id}">${esc(m.name)}</button>`).join('')}</div></div>
               <div><div class="eyebrow">Paint</div><div class="opt-row paints"></div></div>
-              <div><div class="eyebrow">Decal · optional</div><div class="opt-row">${DECALS.map((d) => `<button class="pill ${d.id === prefs.decal ? 'on' : ''}" data-decal="${d.id}">${esc(d.name)}</button>`).join('')}</div></div>
+              <div><div class="eyebrow">Decal · optional</div><div class="opt-row">${DECALS.map((d) => `<button class="pill ${d.id === prefs.decal ? 'on' : ''}" data-decal="${d.id}">${esc(d.name)}</button>`).join('')}<label class="pill livery ${prefs.decal === 'custom' ? 'on' : ''}"><span>Your image…</span><input type="file" accept="image/*"></label></div></div>
               ${mode === 'solo' ? `<div><div class="eyebrow">Race</div><div class="opt-row">${this.courses.map((co) => `<button class="pill course-pill ${co.id === prefs.course ? 'on' : ''}" data-course="${co.id}">${esc(co.name)}<small>${(co.length * co.laps / 1000).toFixed(1)} km${bestTime(co.id) ? ' · PB ' + formatTime(bestTime(co.id)) : ''}</small></button>`).join('')}</div></div>` : ''}
               <div><div class="eyebrow">Your name</div><input class="input nickname" maxlength="16" placeholder="Nickname" value="${esc(prefs.name)}" style="width:220px"></div>
               <div style="display:flex;justify-content:space-between;align-items:center;margin-top:6px"><button class="link" data-a="back" style="color:var(--teal)">← Back</button><button class="btn" data-a="go">${mode === 'solo' ? 'Start race ↗' : this.flowMode === 'join' ? `Join room ${esc(this.joinCode)} ↗` : 'Create room ↗'}</button></div>
@@ -214,6 +215,29 @@ export class UI {
     }
     if (step === 'car') this.renderPaints(wrap);
 
+    wrap.querySelector('.livery input')?.addEventListener('change', async (e) => {
+      const input = e.target as HTMLInputElement, file = input.files?.[0];
+      input.value = '';
+      if (!file) return;
+      const label = $(wrap, '.livery span');
+      try { await setLivery(file); } catch { label.textContent = 'Not an image, try another'; return; }
+      label.textContent = 'Your image…';
+      prefs.decal = 'custom'; savePrefs();
+      wrap.querySelectorAll('[data-decal]').forEach((b) => b.classList.remove('on'));
+      $(wrap, '.livery').classList.add('on');
+      this.showroom?.setDecal('custom');
+    });
+    wrap.addEventListener('input', (e) => {
+      const box = (e.target as HTMLElement).closest('.custom-paint');
+      if (!box) return;
+      const value = (name: string) => ($(box as HTMLElement, `[name=${name}]`) as HTMLInputElement).value;
+      prefs.paint = customPaintId(value('body'), value('accent')); savePrefs();
+      wrap.querySelectorAll('[data-paint]').forEach((b) => b.classList.remove('on'));
+      box.classList.add('on');
+      const m = CAR_MODELS.find((x) => x.id === prefs.car) ?? CAR_MODELS[0];
+      this.showroom?.setPaint(findPaint(m, prefs.paint));
+      $(wrap, '.cn').textContent = `${m.name} · Custom`;
+    });
     wrap.addEventListener('click', (e) => {
       const t = (e.target as HTMLElement).closest('button') as HTMLButtonElement | null;
       if (!t) return;
@@ -250,12 +274,12 @@ export class UI {
       }
       if (t.dataset.paint) {
         prefs.paint = t.dataset.paint; savePrefs();
-        wrap.querySelectorAll('[data-paint]').forEach((b) => b.classList.toggle('on', b === t));
+        wrap.querySelectorAll('[data-paint], .custom-paint').forEach((b) => b.classList.toggle('on', b === t));
         this.refreshShowroom('car', wrap);
       }
       if (t.dataset.decal) {
         prefs.decal = t.dataset.decal as DecalId; savePrefs();
-        wrap.querySelectorAll('[data-decal]').forEach((b) => b.classList.toggle('on', b === t));
+        wrap.querySelectorAll('[data-decal], .livery').forEach((b) => b.classList.toggle('on', b === t));
         this.showroom?.setDecal(prefs.decal);
       }
       if (t.dataset.course) {
@@ -272,12 +296,15 @@ export class UI {
   private renderPaints(wrap: HTMLElement) {
     const m = CAR_MODELS.find((x) => x.id === prefs.car)!;
     $(wrap, '.paints').innerHTML = m.paints.map((p) => `<button class="pill ${p.id === prefs.paint ? 'on' : ''}" data-paint="${p.id}"><span class="sw" style="background:linear-gradient(135deg, ${p.body} 55%, ${p.accent} 55%)"></span>${esc(p.name)}</button>`).join('');
+    const c = findPaint(m, prefs.paint);
+    $(wrap, '.paints').append(el(`<div class="pill custom-paint ${c.id.startsWith('c-') ? 'on' : ''}">Custom
+      <label>Body <input type="color" name="body" value="${c.body}"></label><label>Trim <input type="color" name="accent" value="${c.accent}"></label></div>`));
   }
 
   private refreshShowroom(focus: 'driver' | 'car', wrap: HTMLElement) {
     const d = DRIVERS.find((x) => x.id === prefs.driver) ?? DRIVERS[0];
     const m = CAR_MODELS.find((x) => x.id === prefs.car) ?? CAR_MODELS[0];
-    const p = m.paints.find((x) => x.id === prefs.paint) ?? m.paints[0];
+    const p = findPaint(m, prefs.paint);
     this.showroom?.setup(m.id, p, prefs.decal, d, focus);
     const dn = wrap.querySelector('.dn'); if (dn) dn.textContent = d.name;
     const dl = wrap.querySelector('.dl'); if (dl) dl.textContent = d.line;

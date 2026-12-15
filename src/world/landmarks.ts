@@ -7,7 +7,7 @@ import { terrainHeight } from '../terrain';
 import { textTexture, flagTexture, toTexture } from '../textures';
 import { mergeInPlace } from '../geom';
 
-const mat = {
+export const mat = {
   sandstone: new THREE.MeshLambertMaterial({ color: 0xd9b48f }),
   sandLight: new THREE.MeshLambertMaterial({ color: 0xe6c9a4 }),
   redstone: new THREE.MeshLambertMaterial({ color: 0xa9563d }),
@@ -24,26 +24,26 @@ const mat = {
   flame: new THREE.MeshBasicMaterial({ color: 0xffa21f }),
 };
 
-function box(w: number, h: number, d: number, m: THREE.Material, x = 0, y = 0, z = 0) {
+export function box(w: number, h: number, d: number, m: THREE.Material, x = 0, y = 0, z = 0) {
   const mesh = new THREE.Mesh(new THREE.BoxGeometry(w, h, d), m);
   mesh.position.set(x, y + h / 2, z);
   mesh.castShadow = mesh.receiveShadow = true;
   return mesh;
 }
-function cyl(rt: number, rb: number, h: number, m: THREE.Material, x = 0, y = 0, z = 0, seg = 24) {
+export function cyl(rt: number, rb: number, h: number, m: THREE.Material, x = 0, y = 0, z = 0, seg = 24) {
   const mesh = new THREE.Mesh(new THREE.CylinderGeometry(rt, rb, h, seg), m);
   mesh.position.set(x, y + h / 2, z);
   mesh.castShadow = mesh.receiveShadow = true;
   return mesh;
 }
-function dome(r: number, m: THREE.Material, x = 0, y = 0, z = 0, squash = 1) {
+export function dome(r: number, m: THREE.Material, x = 0, y = 0, z = 0, squash = 1) {
   const mesh = new THREE.Mesh(new THREE.SphereGeometry(r, 28, 14, 0, Math.PI * 2, 0, Math.PI / 2), m);
   mesh.position.set(x, y, z);
   mesh.scale.y = squash;
   mesh.castShadow = mesh.receiveShadow = true;
   return mesh;
 }
-function lathe(profile: [number, number][], m: THREE.Material, scale = 1) {
+export function lathe(profile: [number, number][], m: THREE.Material, scale = 1) {
   const mesh = new THREE.Mesh(new THREE.LatheGeometry(profile.map(([r, y]) => new THREE.Vector2(r * scale, y * scale)), 28), m);
   mesh.castShadow = mesh.receiveShadow = true;
   return mesh;

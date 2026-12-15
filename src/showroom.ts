@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import { buildCar, CarModelId, CarPaint, DecalId, VehicleRig } from './vehicles/models';
 import { buildDriver, DriverProfile } from './vehicles/drivers';
 import { toTexture } from './textures';
+import { applyStudioReflections } from './world/reflections';
 
 export class Showroom {
   readonly renderer: THREE.WebGLRenderer;
@@ -35,6 +36,7 @@ export class Showroom {
     (sun.shadow.camera as THREE.OrthographicCamera).top = 5;
     (sun.shadow.camera as THREE.OrthographicCamera).bottom = -5;
     this.scene.add(sun);
+    applyStudioReflections(this.renderer, this.scene);
     this.buildSet();
     this.scene.add(this.turntable);
     canvas.addEventListener('pointerdown', (e) => { this.drag = { x: e.clientX, yaw: this.yaw }; canvas.setPointerCapture(e.pointerId); });

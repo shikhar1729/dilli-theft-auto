@@ -7,6 +7,7 @@ export const HAZE = new THREE.Color(0xd8ccb2);
 
 export interface Sky {
   group: THREE.Group;
+  dome: THREE.Mesh;
   sun: THREE.DirectionalLight;
   hemi: THREE.HemisphereLight;
   follow(target: THREE.Vector3): void;
@@ -71,7 +72,7 @@ export function buildSky(scene: THREE.Scene): Sky {
   group.add(sun, sun.target);
 
   return {
-    group, sun, hemi,
+    group, dome, sun, hemi,
     follow(target) {
       // Snap to shadow texels to avoid shimmering while moving.
       const texel = (cam.right - cam.left) / sun.shadow.mapSize.x;

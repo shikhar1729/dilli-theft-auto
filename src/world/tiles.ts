@@ -4,6 +4,7 @@ import * as THREE from 'three';
 import type { MapData, RoadNetwork, WallIndex, TileData } from '../map';
 import { decodeTile } from '../map';
 import { buildStallMesh } from './stalls';
+import { CustomLandmarks, withoutCleared, Cleared } from './custom-landmarks';
 import { terrainHeight } from '../terrain';
 import { bucketPolylines, bucketAreas, newRoadSink, addRoads, finishRoads, buildAreas, buildRails, newBuildingSink, buildBuildings, finishBuildings, buildDomes, buildWalls, buildTrees, buildLamps, Piece } from './tilebuild';
 
@@ -14,6 +15,8 @@ export interface Tile {
   hasFile: boolean;
   status: Status;
   data: TileData | null;
+  /** Ground taken over by custom landmarks. */
+  cleared: Cleared[];
   group: THREE.Group | null;
   job: Generator<void, THREE.Group> | null;
   roads: Piece[]; rails: Piece[]; areas: number[];
@@ -27,6 +30,7 @@ export class TileManager {
   readonly group = new THREE.Group();
   readonly size: number;
   readonly tiles = new Map<string, Tile>();
+  readonly landmarks: CustomLandmarks;
   readonly globalAreas: number[];
   private inflight = 0;
   private frame = 0;
@@ -36,6 +40,8 @@ export class TileManager {
   constructor(readonly map: MapData, readonly roads: RoadNetwork, readonly walls: WallIndex) {
     this.group.name = 'tiles';
     this.size = map.tileSize;
+    this.landmarks = new CustomLandmarks(map, walls);
+    this.group.add(this.landmarks.group);
     const roadPieces = bucketPolylines(map.roads, this.size);
     const railPieces = bucketPolylines(map.rails, this.size);
     const areas = bucketAreas(map, this.size);
@@ -47,7 +53,7 @@ export class TileManager {
         const key = `${tx}_${tz}`;
         const r = roadPieces.get(key) ?? [], rl = railPieces.get(key) ?? [], a = areas.tiles.get(key) ?? [];
         if (!withFile.has(key) && !r.length && !rl.length && !a.length) continue;
-        this.tiles.set(key, { key, tx, tz, hasFile: withFile.has(key), status: 'idle', data: null, group: null, job: null, roads: r, rails: rl, areas: a, lastSeen: 0 });
+        this.tiles.set(key, { key, tx, tz, hasFile: withFile.has(key), status: 'idle', data: null, cleared: [], group: null, job: null, roads: r, rails: rl, areas: a, lastSeen: 0 });
       }
     }
   }
@@ -60,20 +66,23 @@ export class TileManager {
   }
 
   private fetchTile(t: Tile) {
-    if (!t.hasFile) { t.data = EMPTY; t.status = 'fetched'; this.onData(t); return; }
     t.status = 'fetching';
     this.inflight++;
-    fetch(`${import.meta.env.BASE_URL}data/tiles/${t.key}.json`)
-      .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
-      .then((d: TileData) => { t.data = decodeTile(d); t.status = 'fetched'; this.onData(t); })
-      .catch(() => { t.data = EMPTY; t.status = 'fetched'; })
+    const x = t.tx * this.size, z = t.tz * this.size;
+    const data: Promise<TileData> = !t.hasFile ? Promise.resolve(EMPTY)
+      : fetch(`${import.meta.env.BASE_URL}data/tiles/${t.key}.json`)
+        .then((r) => (r.ok ? r.json() : Promise.reject(new Error(String(r.status)))))
+        .then(decodeTile)
+        .catch(() => EMPTY);
+    Promise.all([data, this.landmarks.load(x, z, x + this.size, z + this.size)])
+      .then(([d, cleared]) => { t.data = d; t.cleared = cleared; t.status = 'fetched'; this.onData(t); })
       .finally(() => { this.inflight--; });
   }
 
   private *buildJob(t: Tile): Generator<void, THREE.Group> {
     const g = new THREE.Group();
     g.name = `tile-${t.key}`;
-    const key = t.key, data = t.data ?? EMPTY;
+    const key = t.key, data = withoutCleared(t.data ?? EMPTY, t.cleared);
     const rs = newRoadSink();
     for (let i = 0; i < t.roads.length; i += 120) {
       addRoads(this.map, this.roads, t.roads.slice(i, i + 120), rs, this.walls, key);
